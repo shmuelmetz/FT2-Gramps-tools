@@ -1,0 +1,88 @@
+/*
+   Family Tree Rexx Script FTX
+
+   FIXNAMES.FTX -- corrects typos in the names of every person: trims
+   leading and trailing blanks, collapses doubled blanks and drops
+   blanks just inside parentheses in the surname and first name, and
+   applies the surname corrections in a file you choose (cancel for
+   none), one per line:
+      <old surname>|<new surname>
+   each the whole field, after blanks are normalized. Lines starting
+   with '#' are comments. Each change is logged to a file you choose, as
+      I<id> <field> "<old>" -> "<new>"
+   so that it can be checked or undone by hand.
+
+   The FamilyTree Rexx interface can set names (setName, setFirstName)
+   but not user fields, so typos in Hebrew Name, Transliteration and
+   AKA must still be corrected in the edit window.
+
+   Back up the family file before running this script.
+
+   <
+   English:   This script corrects typos in names and logs each change. :English
+   >
+
+   Long name is <
+                 English:    Correct name typos     :English
+                >
+*/
+
+/* Surname corrections: old surname -> new */
+renames = .directory~new
+renname = getFileName('File of surname corrections (cancel for none)', '*.txt')
+IF renname \== '' THEN DO
+   DO WHILE LINES(renname) > 0
+      line = LINEIN(renname)~strip
+      IF line = '' | line~abbrev('#') THEN ITERATE
+      parse var line old '|' new
+      IF new~strip \== '' THEN renames[old~strip] = new~strip
+   END
+   call STREAM renname, 'C', 'CLOSE'
+END
+
+logname = getFileName('Log of name corrections', '*.log')
+IF logname = '' THEN RETURN
+call STREAM logname, 'C', 'OPEN WRITE REPLACE'
+call LINEOUT logname, 'FIXNAMES.FTX' DATE() TIME()
+
+/* By ID, so that renaming a person cannot move him in the order */
+call sortPersons 'P'
+
+changes = 0
+more = selectPerson('F')         /* '1' if a person was selected */
+DO WHILE more
+   pid  = getPID()
+   name = getName()
+   new  = Tidy(name)
+   IF renames~hasIndex(new) THEN new = renames[new]
+   IF new ª== name THEN DO     /* strict: "a " = "a" is true */
+      call setName new
+      call LINEOUT logname, 'I'pid 'surname "'name'" -> "'new'"'
+      changes = changes + 1
+      END
+   first = getFirstName()
+   new   = Tidy(first)
+   IF new ª== first THEN DO
+      call setFirstName new
+      call LINEOUT logname, 'I'pid 'first name "'first'" -> "'new'"'
+      changes = changes + 1
+      END
+   more = selectPerson('N')
+END
+
+call LINEOUT logname, changes 'changes'
+call STREAM logname, 'C', 'CLOSE'
+SAY changes 'changes; log in' logname
+RETURN
+
+/* Trim, collapse doubled blanks, drop blanks just inside parentheses */
+Tidy: PROCEDURE
+   use arg text
+   s = text~space
+   DO WHILE s~pos('( ') > 0
+      s = s~delStr(s~pos('( ') + 1, 1)
+   END
+   DO WHILE s~pos(' )') > 0
+      s = s~delStr(s~pos(' )'), 1)
+   END
+   RETURN s

@@ -1,0 +1,18 @@
+0 HEAD
+1 SOUR FT2-Gramps-tools test
+1 GEDC
+2 VERS 5.5.1
+2 FORM LINEAGE-LINKED
+1 CHAR UTF-8
+0 @I0001@ INDI
+1 NAME Test /Example/
+1 SEX M
+1 NAME מֹשֶׁה בֵּן עַמְרָם
+2 TYPE Hebrew Name
+2 GIVN מֹשֶׁה
+2 ROMN Moshe ben Amram
+3 GIVN Moshe
+1 EVEN
+2 TYPE Yahrzeit
+2 DATE @#DHEBREW@ 10 TVT 5700
+0 TRLR

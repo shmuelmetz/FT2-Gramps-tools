@@ -1,0 +1,17 @@
+# Family data never belongs in this repository
+*.fam
+*.FAM
+*.ged
+*.GED
+*.gramps
+*.Gramps
+*.ics
+records.txt
+fixes.txt
+renames.txt
+media/
+
+# Synthetic test data is tracked
+!test-data/**
+
+__pycache__/

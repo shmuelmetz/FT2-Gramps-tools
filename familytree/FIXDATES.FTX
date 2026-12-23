@@ -1,0 +1,111 @@
+/*
+   Family Tree Rexx Script FTX
+
+   FIXDATES.FTX -- applies documented corrections to birth and death
+   dates and places, read from a fixes file you choose, one per line:
+      I<id>|<field>|<value>|<source>
+   field is birthdate, birthplace, deathdate or deathplace; a date is
+   given as FamilyTree's setBirthDate/setDeathDate take it,
+   [m,]dd.mm.yyyy (m: 0 none, 1 about, 2 after, 3 before, 4 estimated).
+   Lines starting with '#' are comments. Each change is logged to
+   <fixes file>.log, as
+      I<id> <field> "<old>" -> "<new>" (<source>)
+   so that it can be checked or undone by hand. A value already in
+   place is logged as unchanged.
+
+   Back up the family file before running this script.
+
+   <
+   English:   This script applies documented date and place corrections. :English
+   >
+
+   Long name is <
+                 English:    Apply date and place fixes     :English
+                >
+*/
+
+fixname = getFileName('File of date and place fixes', '*.txt')
+IF fixname = '' THEN RETURN
+logname = fixname'.log'
+call STREAM logname, 'C', 'OPEN WRITE REPLACE'
+call LINEOUT logname, 'FIXDATES.FTX' DATE() TIME() fixname
+
+/* The fixes, in file order, and by person ID */
+fixes = .AppendArray~new
+byId  = .directory~new
+DO WHILE LINES(fixname) > 0
+   line = LINEIN(fixname)~strip
+   IF line = '' | line~abbrev('#') THEN ITERATE
+   parse var line pid '|' field '|' newval '|' source
+   fix = .directory~new
+   fix['PID']    = pid~translate('', 'Ii')~strip
+   fix['FIELD']  = field~strip~translate
+   fix['VALUE']  = newval~strip
+   fix['SOURCE'] = source~strip
+   fix['DONE']   = 0
+   fixes~append(fix)
+   IF ªbyId~hasIndex(fix['PID']) THEN byId[fix['PID']] = .AppendArray~new
+   byId[fix['PID']]~append(fix)
+END
+call STREAM fixname, 'C', 'CLOSE'
+
+/* By ID, so that the order cannot change while dates are set */
+call sortPersons 'P'
+
+changes = 0
+more = selectPerson('F')
+DO WHILE more
+   pid = getPID()
+   IF byId~hasIndex(pid) THEN DO fix OVER byId[pid]
+      fix['DONE'] = 1
+      SELECT
+         WHEN fix['FIELD'] = 'BIRTHDATE'  THEN old = getBirthDate()
+         WHEN fix['FIELD'] = 'BIRTHPLACE' THEN old = getBirthPlace()
+         WHEN fix['FIELD'] = 'DEATHDATE'  THEN old = getDeathDate()
+         WHEN fix['FIELD'] = 'DEATHPLACE' THEN old = getDeathPlace()
+         OTHERWISE DO
+            call LINEOUT logname, 'I'pid 'unknown field "'fix['FIELD']'" -- skipped'
+            ITERATE
+            END
+      END
+      IF old == fix['VALUE'] THEN DO
+         call LINEOUT logname, 'I'pid Lc(fix['FIELD']) 'unchanged "'old'"'
+         ITERATE
+         END
+      SELECT
+         WHEN fix['FIELD'] = 'BIRTHDATE'  THEN call setBirthDate fix['VALUE']
+         WHEN fix['FIELD'] = 'BIRTHPLACE' THEN call setBirthPlace fix['VALUE']
+         WHEN fix['FIELD'] = 'DEATHDATE'  THEN call setDeathDate fix['VALUE']
+         WHEN fix['FIELD'] = 'DEATHPLACE' THEN call setDeathPlace fix['VALUE']
+      END
+      call LINEOUT logname, 'I'pid Lc(fix['FIELD']) '"'old'" -> "'fix['VALUE']'"' ,
+                            '('fix['SOURCE']')'
+      changes = changes + 1
+   END
+   more = selectPerson('N')
+END
+
+DO fix OVER fixes
+   IF ªfix['DONE'] THEN
+      call LINEOUT logname, 'I'fix['PID'] 'not found -- "'fix['FIELD']'" not applied'
+END
+
+call LINEOUT logname, changes 'changes'
+call STREAM logname, 'C', 'CLOSE'
+SAY changes 'changes; log in' logname
+RETURN
+
+/* Lower case, for the log */
+Lc: PROCEDURE
+   use arg text
+   RETURN text~translate('abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+
+::CLASS AppendArray SUBCLASS Array
+/* An Array with an APPEND method: OREXX (Object REXX 2.x on ArcaOS) has
+   no Array APPEND, and its built-in classes cannot be given new methods.
+   Under ooRexx this APPEND behaves like Array's own. */
+::METHOD append
+   use arg item
+   n = self~last
+   if n == .nil then n = 0
+   self~put(item, n + 1)

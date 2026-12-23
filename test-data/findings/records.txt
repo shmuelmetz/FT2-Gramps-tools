@@ -1,0 +1,3 @@
+# invented test records
+I0001|Burial|1950-01-02|Example Cemetery, Springfield|||Example gravestone||
+I0001|Spouse|||Miriam Sample (F)||Example register||
