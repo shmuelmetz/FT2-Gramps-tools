@@ -53,6 +53,18 @@ I0001|burial place|Example Cemetery, Springfield|Example gravestone
 F0007|marriage place|Springfield ?|Example letter
 ```
 
+A `Private` record marks something of a person private, so that the Family
+Package, exports and reports leave it out while the tree keeps it: a name, a
+photo, or a note, the note named whole or by a fragment as a `Retract` names
+one. That is how what a family knows but does not publish -- abuse, illness,
+estrangement, or anything a relative said in confidence -- is kept without
+being sent out:
+
+```text
+I0001|Note|||What her son told the family on 25 Dec 2026.||Example e-mail||
+I0001|Private|||Note What her son told the family||||
+```
+
 A record of type `Retract` removes what the tree already holds, naming it
 in the description: `Retract|||Name Jane Doe`, `Retract|||Address
 City=Springfield`, or `Retract|||Note <the note's text, or a fragment of
@@ -65,6 +77,12 @@ differ only in how they were described -- one fact recorded twice, in two
 sets of words. `<kind> ::` with nothing after it names an event described
 by nothing, since a record's fields are stripped of spaces.
 
+A place of `-` means the event must have no place at all:
+`Retract|1947-02-28|-|Birth ::` takes away a placeless birth and leaves a
+birth of that date that does have one. An empty place matches any place, so
+without this a record that retracts the placeless event and adds the same
+event with a place would undo its own work on the next import.
+
 `Retract|2000-08-22||Duplicate Marriage` removes one of two or more events
 alike in type, date, place and description, and does nothing once a single
 one is left. It is for a duplicate the tree came with, which no record of
@@ -72,20 +90,68 @@ ours made: commenting a record out cannot stop a plain Retract from taking
 the survivor on the next import, where this one is idempotent and can stay
 in the file with its reason.
 
-The first field may also be the ID of a *place*, which takes only a `Name`
-record: it gives the place another name it is known by, in the description,
-with the record's date as that name's own date. A town that documents spell
-several ways, or that changed hands and name, is then one place with its
-spellings beside it, rather than one place for each spelling:
+The first field may also be the ID of a *place*, which takes a `Name` or a
+`PrimaryName` record. `Name` gives the place another name it is known by, in
+the description, with the record's date as that name's own date. A town that
+documents spell several ways, or that changed hands and name, is then one
+place with its spellings beside it, rather than one place for each spelling:
 
 ```text
 P0218|Name|||Kozangrodek||Example naturalization record
+P0218|Name|1921..1939||Kozhan-Gorodok, Poland
 ```
+
+A name's date may be a range, which is how a place under one sovereignty
+between two years is recorded: the village above was in the Russian Empire,
+then Polish from 1921 to 1939, then Belarusian, and one place with three
+dated names says so, where three places would not.
+
+`PrimaryName` replaces the place's own name and keeps the old one as an
+alternative, for a title found to be wrong. The place is the same place, so
+this is a correction rather than a second place beside the first, and nothing
+the old title said is lost:
+
+```text
+P0004|PrimaryName|||Gologóry, Galicia, Austria (now Holohory, Ukraine)
+```
+
+`Merge` folds another place into this one, as a person's `Merge` record
+does, moving its names, its citations, notes and media, and everything that
+referred to it -- events, people, families, enclosed places and notes:
+
+```text
+P0218|Merge|||=P0113
+```
+
+One village held as several places is the usual reason, and the name it had
+under another sovereignty then belongs to the survivor as a dated
+alternative name rather than to a place of its own. A place is found by its
+alternative names as well as its title, so a record naming the town as a
+document spelled it means the place that carries that name, and a merge is
+not undone by an older record naming the place merged away.
+
+`Remove` deletes a place that nothing refers to -- a superseded spelling
+whose events have moved to the place that keeps them:
+
+```text
+P0107|Remove|||superseded by P0218
+```
+
+Anything still referring to it makes this a problem and nothing is removed.
+A citation, note or alternative name *on* the place is its own and would go
+with it, so that too is a problem unless the description says `with its own`,
+which is there to stop an accidental `Remove` from discarding one silently.
+Merging the place keeps them instead.
 
 `field` is an event kind and either `date` or `place` (the space is
 optional, so `birthdate` works too); a date is either FamilyTree's
 `[m,]dd.mm.yyyy` or a record date as records.txt writes it (`1888`,
-`1912-02-03`, `abt 1888`), so one date grammar serves both files. A date
+`1912-02-03`, `abt 1888`, or a range written with two dots between its
+ends, `1897-08-24..1898-08-23`), so one date grammar serves both files. A
+range is for evidence that bounds a date without giving it: a stone reading
+"AUG. 23, 1975 - AGE 77" says only that the birth fell in the year before
+that day, and recording the subtraction 1975 - 77 as a birth year is wrong
+for anyone born later in the year than the death. A date
 neither form fits is reported, and the rest of the import still runs. `ID` names
 a person, or a family for a kind that belongs to a couple. A value ending
 ` ?` is doubtful: it is cited at low confidence and the event is tagged

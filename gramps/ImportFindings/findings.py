@@ -261,7 +261,17 @@ class Findings:
             self.remove_misread_records()
             self.fix_media_paths()
             for number, fields in records:
-                self.apply_record(number, fields)
+                # A record the grammar cannot read -- a malformed date, say,
+                # which make_date raises on -- is a problem, not an
+                # exception that ends the import: an unhandled exception in
+                # a plugin leaves the rest of the file unapplied behind an
+                # error dialog.
+                try:
+                    self.apply_record(number, fields)
+                except (ValueError, IndexError, KeyError) as err:
+                    self.problem(f"{number}: {type(err).__name__}: {err}."
+                                 " A date is 1888, 1912-02-03, abt 1888, H5735-13-16"
+                                 " or a range 1897-08-24..1898-08-23")
             for number, fields in fixes or []:
                 self.apply_fix(number, fields)
             self.fix_vital_refs()
@@ -305,7 +315,15 @@ class Findings:
             key = (citation.get_reference_handle(), page, citation.get_confidence_level())
             self.citations.setdefault(key, citation.handle)
         for place in self.db.iter_places():
-            for title in (place.get_title(), place.get_name().get_value()):
+            # Alternative names count: a record naming the town as a
+            # document spelled it, or as it was called under another
+            # sovereignty, means the place that carries that name, not a
+            # new place of the same town. This is also what keeps a merge
+            # from being undone -- the place merged away leaves its title
+            # behind as an alternative name of the survivor.
+            names = [place.get_title(), place.get_name().get_value()]
+            names += [name.get_value() for name in place.get_alternative_names()]
+            for title in names:
                 if title:
                     self.places.setdefault(title, place.handle)
         for media in self.db.iter_media():
@@ -475,6 +493,15 @@ class Findings:
                     elif gid in self.merged_away:
                         self.skip(where, f"{gid} was merged into another person")
                         return
+                    elif rtype in ("Merge", "Remove"):
+                        # Merge and Remove name what should no longer be
+                        # there, and the record stays in the file: an ID
+                        # the tree no longer holds means the record is
+                        # done, not that the file is wrong. (A mistyped ID
+                        # removes nothing, and is in the log as a skip.)
+                        self.skip(where, f"{gid} is not in the tree:"
+                                         f" {rtype} needs nothing done")
+                        return
                     else:
                         self.problem(f"{where}: no person, family or place {gid}")
                         return
@@ -575,12 +602,23 @@ class Findings:
         supported, which gives the place another name it is known by --
         the form a document uses, or the name it had under another
         sovereignty -- with the record's date as that name's own date.
-        Any other type is a problem, since what it would mean for a place
-        is not defined."""
+        PrimaryName replaces the place's own name, keeping the old one as
+        an alternative, which is how a title found to be wrong is put
+        right without losing what it said. Merge ("=P0113") folds another
+        place into this one, as a person's Merge record does, and Remove
+        deletes a place nothing refers to. Any other type is a problem,
+        since what it would mean for a place is not defined."""
         if rtype == "Name":
             self.add_place_name(where, place, rdesc, rdate, citation)
+        elif rtype == "PrimaryName":
+            self.set_place_name(where, place, rdesc, rdate, citation)
+        elif rtype == "Merge":
+            self.merge_place(where, place, rdesc)
+        elif rtype == "Remove":
+            self.remove_place(where, place, rdesc)
         else:
-            self.problem(f"{where}: a place's ID takes only a Name record, not {rtype}")
+            self.problem(f"{where}: a place's ID takes only a Name, PrimaryName, Merge or"
+                         f" Remove record, not {rtype}")
 
     def add_place_name(self, where, place, text, rdate, citation):
         """Adds text to place's alternative names, dated rdate when the
@@ -604,6 +642,144 @@ class Findings:
         self.cite(place, citation)
         self.write("commit_place", place)
         self.added(where, f"the name {text} for {place.gramps_id}")
+
+    def set_place_name(self, where, place, text, rdate, citation):
+        """Makes text the place's own name, keeping the name it had as an
+        alternative so that nothing a title said is lost. Skipped if it is
+        already the place's name. For a title found to be wrong: the place
+        itself is the same place, so this is a correction and not a second
+        place beside the first."""
+        if not text:
+            self.problem(f"{where}: a place's PrimaryName record needs the name")
+            return
+        old = place.get_name()
+        if old.get_value() == text:
+            self.skip(where, f"{place.gramps_id} is itself named {text}")
+            return
+        if not any(name.get_value() == old.get_value()
+                   for name in place.get_alternative_names()):
+            place.add_alternative_name(old)
+        pname = PlaceName()
+        pname.set_value(text)
+        if rdate:
+            pname.set_date_object(make_date(rdate))
+        place.set_name(pname)
+        place.set_title(text)
+        self.cite(place, citation)
+        self.write("commit_place", place)
+        self.added(where, f"the name {text} for {place.gramps_id},"
+                          f" which was {old.get_value()}")
+
+    def merge_place(self, where, place, rdesc):
+        """Merges the place rdesc ("=P0113") into place: its names, its
+        citations, notes and media, and everything that referred to it --
+        events, people, families, enclosed places and notes -- move to
+        place, and it is removed. Done here rather than with Gramps's
+        MergePlaceQuery, which opens a transaction of its own, so that the
+        whole import stays one transaction and one undo. Skipped when rdesc
+        is no longer in the tree (merged by an earlier import).
+
+        One village with several place objects is the usual reason: a name
+        it had under another sovereignty belongs to the surviving place as
+        a dated alternative name, not to a place of its own."""
+        if not rdesc.startswith("="):
+            self.problem(f"{where}: Merge needs =ID, not {rdesc}")
+            return
+        titanic = self.place_by_id(rdesc[1:])
+        if titanic is None:
+            self.skip(where, f"{rdesc[1:]} is no longer in the tree (merged)")
+            return
+        if titanic.handle == place.handle:
+            self.problem(f"{where}: {place.gramps_id} cannot be merged with itself")
+            return
+        what = (f"{titanic.gramps_id} {titanic.get_title()}"
+                f" into {place.gramps_id} {place.get_title()}")
+        if self.dry_run:
+            self.added(where, "would merge " + what)
+            return
+        old, new = titanic.get_handle(), place.get_handle()
+        movers = {"Person": ("get_person_from_handle", "commit_person"),
+                  "Family": ("get_family_from_handle", "commit_family"),
+                  "Event": ("get_event_from_handle", "commit_event"),
+                  "Place": ("get_place_from_handle", "commit_place"),
+                  "Note": ("get_note_from_handle", "commit_note")}
+        # Everything that refers to the place is found before anything is
+        # written: a reference of a kind this cannot move would otherwise
+        # leave the place merged halfway, its names taken and its
+        # references not.
+        backlinks = list(self.db.find_backlink_handles(old))
+        strange = {name for name, _ in backlinks if name not in movers}
+        if strange:
+            self.problem(f"{where}: {', '.join(sorted(strange))} refers to"
+                         f" {titanic.gramps_id}, which this cannot move;"
+                         " merge the places in Gramps instead")
+            return
+        place.merge(titanic)
+        self.tidy_place_names(place)
+        self.write("commit_place", place)
+        for class_name, handle in backlinks:
+            getter, committer = movers[class_name]
+            obj = getattr(self.db, getter)(handle)
+            obj.replace_handle_reference("Place", old, new)
+            self.write(committer, obj)
+        self.remove("remove_place", old)
+        self.added(where, "merged " + what)
+
+    def remove_place(self, where, place, rdesc):
+        """Removes place, which nothing may refer to: a superseded
+        spelling of a town whose events have moved to the place that keeps
+        it. Anything still referring to it -- an event, a person, a
+        family, a place it encloses, a note -- makes this a problem and
+        nothing is removed, since the reference would be lost and the
+        place is evidently still wanted. A citation or a note ON the place
+        is its own, and goes with it: the description must say so, which
+        is also what keeps an accidental Remove from discarding one
+        silently.
+
+        Already gone (an earlier import removed it): skipped, so the
+        record can stay in the file."""
+        refs = {name for name, _ in self.db.find_backlink_handles(place.get_handle())}
+        if refs:
+            self.problem(f"{where}: {', '.join(sorted(refs))} still refers to"
+                         f" {place.gramps_id} {place.get_title()}; move or merge it instead")
+            return
+        loses = []
+        if place.get_citation_list():
+            loses.append(f"{len(place.get_citation_list())} citation(s)")
+        if place.get_note_list():
+            loses.append(f"{len(place.get_note_list())} note(s)")
+        if place.get_alternative_names():
+            loses.append(f"{len(place.get_alternative_names())} alternative name(s)")
+        if loses and "with its" not in rdesc:
+            self.problem(f"{where}: {place.gramps_id} {place.get_title()} carries"
+                         f" {', '.join(loses)}, which removing it discards;"
+                         ' say "with its own ..." in the description to mean it,'
+                         " or merge the place instead")
+            return
+        what = f"{place.gramps_id} {place.get_title()}"
+        if self.dry_run:
+            self.added(where, "would remove " + what)
+            return
+        self.remove("remove_place", place.get_handle())
+        self.added(where, "removed " + what)
+
+    @staticmethod
+    def tidy_place_names(place):
+        """Drops alternative names of place that repeat another name: the
+        place's own, or an alternative kept already. A dated name is
+        preferred to an undated one of the same value, since the date is
+        what it adds -- a merge brings the place's title in undated, and
+        the same name may be there already with the years it was used."""
+        kept = {}
+        for name in place.get_alternative_names():
+            value = name.get_value()
+            if value == place.get_name().get_value():
+                continue
+            seen = kept.get(value)
+            if seen is None or (seen.get_date_object().is_empty()
+                                and not name.get_date_object().is_empty()):
+                kept[value] = name
+        place.set_alternative_names(list(kept.values()))
 
     def apply_family_record(self, where, family, rtype, rdesc):
         """Applies a record whose ID names a family instead of a person.
@@ -1231,7 +1407,8 @@ class Findings:
         record's description; Gramps notes carry no citations, so the note
         names its sources itself). Skipped if owner already has a note with
         that text. A note of the same kind that differs only in its "(sic)"
-        marks gets the new text, instead of a second copy beside it."""
+        marks gets the new text, instead of a second copy beside it. A
+        Private record marks a note private once it is there."""
         person = isinstance(owner, Person)
         kind = NoteType.PERSON if person else NoteType.FAMILY
         unmarked = None
@@ -1458,8 +1635,10 @@ class Findings:
         exports and reports leave it out while the tree keeps it. rdesc is
         "Name Given Surname" (any of person's names whose given names and
         surname read so, as full_name gives them; a Hebrew name has no
-        surname) or "Photo file" (the photo, relative to the folder as in
-        a Photo record: person's link to it and the media object itself).
+        surname), "Photo file" (the photo, relative to the folder as in a
+        Photo record: person's link to it and the media object itself), or
+        "Note text" (one of person's notes, named whole or by a fragment,
+        as a Retract of a note names it).
         The primary name may not be made private (Gramps would then show
         the person as "Private"): make another name primary first, with a
         PrimaryName record. Skipped when it is already private."""
@@ -1501,8 +1680,58 @@ class Findings:
                 media.set_privacy(True)
                 self.write("commit_media", media)
             self.added(where, f"{person.gramps_id} photo {text} private")
+        elif kind == "Note":
+            self.make_note_private(where, person, text)
         else:
-            self.problem(f"{where}: Private needs \"Name ...\" or \"Photo ...\", not {rdesc}")
+            self.problem(f"{where}: Private needs \"Name ...\", \"Photo ...\" or"
+                         f" \"Note ...\", not {rdesc}")
+
+    def make_note_private(self, where, owner, text):
+        """Marks the note of owner that text names private, so that the
+        Family Package, exports and reports leave it out while the tree
+        keeps it: for what a family knows but does not publish. text names
+        the note whole or by a fragment of at least NOTE_FRAGMENT
+        characters that only one of owner's notes contains, as a Retract of
+        a note names it; a fragment several notes contain is a problem, not
+        a guess. Skipped if there is no such note, or it is private
+        already."""
+        found = self.note_named(where, owner, text, "make private")
+        if found is None:
+            return
+        note = self.db.get_note_from_handle(found)
+        if note.get_privacy():
+            self.skip(where, f"note {note.gramps_id} of {owner.gramps_id} is already private")
+            return
+        note.set_privacy(True)
+        self.write("commit_note", note)
+        self.added(where, f"note {note.gramps_id} of {owner.gramps_id} made private")
+
+    def note_named(self, where, owner, text, doing):
+        """The handle of owner's note that text names, whole or by a
+        fragment of at least NOTE_FRAGMENT characters that only one of them
+        contains; None, with a skip or a problem logged, if there is no one
+        such note. doing names the operation in those messages."""
+        exact, part = [], []
+        for handle in owner.get_note_list():
+            note = self.db.get_note_from_handle(handle).get()
+            if note == text:
+                exact.append(handle)
+            elif len(text) >= NOTE_FRAGMENT and text in note:
+                part.append(handle)
+        found = exact or part
+        if not found:
+            if 0 < len(text) < NOTE_FRAGMENT:
+                self.skip(where, f"{owner.gramps_id} has no note of exactly that text"
+                                 f" (a fragment must be {NOTE_FRAGMENT} characters or more)")
+            else:
+                self.skip(where, f"{owner.gramps_id} has no such note")
+            return None
+        if len(found) > 1:
+            self.problem(f"{where}: {len(found)} notes of {owner.gramps_id}"
+                         f" {'read' if exact else 'contain'} that text, so which to"
+                         f" {doing} is not known")
+            return None
+        return found[0]
 
     def retract_event(self, where, person, kind, rdate, rplace="", duplicate=False):
         """Removes person's event of type kind on rdate, or such an event
@@ -1512,7 +1741,11 @@ class Findings:
         a text-only date as the tree shows it ("25.06.----", left by the
         FamilyTree import). rplace, if given, must be the event's place
         title too: an undated Retract would otherwise also remove a
-        corrected event of the same type. kind may be "<kind> :: <text>",
+        corrected event of the same type. A rplace of "-" means the event
+        must have no place at all, which is how to retract a placeless
+        event in the same import that adds the same event with a place:
+        an empty rplace matches any place, so it would take the new one
+        away again on the next import. kind may be "<kind> :: <text>",
         text the event's own description, which is how to tell apart two
         events of the same type, date and place that differ only in the
         words they were described in (one fact recorded twice). "<kind> ::"
@@ -1540,7 +1773,10 @@ class Findings:
                     continue
                 handle = event.get_place_handle()
                 title = self.db.get_place_from_handle(handle).get_title() if handle else ""
-                if rplace and title != rplace:
+                if rplace == "-":
+                    if title:
+                        continue
+                elif rplace and title != rplace:
                     continue
                 if sep and event.get_description() != rdesc:
                     continue
@@ -1573,35 +1809,14 @@ class Findings:
     def retract_note(self, where, owner, text):
         """Removes the note of owner, a person or a family, that text
         names: a note found to be on the wrong one of them, or wrong in
-        itself, the Retract record saying why. text is the note's whole
-        text, or, so that a long note need not be copied into the record, a
-        fragment of at least NOTE_FRAGMENT characters that only one of
-        owner's notes contains. A fragment that several notes contain is a
-        problem, not a guess, since the record would otherwise delete a
-        note nobody meant. The note object is deleted unless something else
+        itself, the Retract record saying why. text names the
+        note whole or by a fragment, as note_named reads it. The note
+        object is deleted unless something else
         still refers to it (a shared note stays). Skipped if there is
         none."""
-        exact, part = [], []        # handles matched whole, and by fragment
-        for handle in owner.get_note_list():
-            note = self.db.get_note_from_handle(handle).get()
-            if note == text:
-                exact.append(handle)
-            elif len(text) >= NOTE_FRAGMENT and text in note:
-                part.append(handle)
-        found = exact or part
-        if not found:
-            if 0 < len(text) < NOTE_FRAGMENT:
-                self.skip(where, f"{owner.gramps_id} has no note of exactly that text"
-                                 f" (a fragment must be {NOTE_FRAGMENT} characters or more)")
-            else:
-                self.skip(where, f"{owner.gramps_id} has no such note")
+        handle = self.note_named(where, owner, text, "remove")
+        if handle is None:
             return
-        if len(found) > 1:
-            self.problem(f"{where}: {len(found)} notes of {owner.gramps_id}"
-                         f" {'read' if exact else 'contain'} that text, so which to remove"
-                         f" is not known")
-            return
-        handle = found[0]
         person = isinstance(owner, Person)
         owner.set_note_list([h for h in owner.get_note_list() if h != handle])
         self.write("commit_person" if person else "commit_family", owner)
@@ -1943,9 +2158,9 @@ class Findings:
         return self.tags[name]
 
     def place(self, title):
-        """The handle of the place titled or named title (self.places). A
-        missing place is made with both its title and its name set to the
-        whole of title -- "Loma Linda, California" is one place, not split
+        """The handle of the place titled or named title, its alternative
+        names included (self.places). A missing place is made with both its
+        title and its name set to the whole of title -- "Loma Linda, California" is one place, not split
         into a hierarchy -- and its type left Unknown, as merge-records.rex
         makes them; the third-party Place Cleanup gramplet can split them."""
         handle = self.places.get(title)
@@ -2033,11 +2248,17 @@ def split_modifier(text):
     return Date.MOD_NONE, text
 
 
+# A record date's one end: [H]yyyy[-mm[-dd]], Gregorian unless H.
+ONE_DATE = r"H?\d{4}(-\d{1,2}){0,2}"
+
+
 def date_parts(text):
     """The calendar and [year, month, day] of a record date: yyyy, yyyy-mm
     or yyyy-mm-dd, Gregorian; with an H prefix (H5761-01-05) Hebrew, in
     Gramps's month numbering (1 Tishri ... 13 Elul). A missing month or
     day is 0 (unknown)."""
+    if not re.fullmatch(ONE_DATE, text):
+        raise ValueError(f'"{text}" is not a date such as 1888, 1912-02-03 or H5735-13-16')
     calendar = Date.CAL_GREGORIAN
     if text.startswith("H"):
         calendar, text = Date.CAL_HEBREW, text[1:]
@@ -2046,20 +2267,32 @@ def date_parts(text):
 
 def make_date(text):
     """A Gramps Date from a record date (see date_parts), which may begin
-    with abt, bef or aft ("bef 1997"); '' gives an empty date."""
+    with abt, bef or aft ("bef 1997"), or be a range written with two dots
+    between its ends ("1897-08-24..1898-08-23"), which is what a stone
+    giving an age and no birth date supports; '' gives an empty date."""
     date = Date()
-    if text:
-        modifier, plain = split_modifier(text)
-        calendar, parts = date_parts(plain)
-        date.set(Date.QUAL_NONE, modifier, calendar,
-                 (parts[2], parts[1], parts[0], False))
+    if not text:
+        return date
+    first, dots, last = text.partition("..")
+    if dots:
+        calendar, parts = date_parts(first)
+        _, upto = date_parts(last)
+        date.set(Date.QUAL_NONE, Date.MOD_RANGE, calendar,
+                 (parts[2], parts[1], parts[0], False,
+                  upto[2], upto[1], upto[0], False))
+        return date
+    modifier, plain = split_modifier(text)
+    calendar, parts = date_parts(plain)
+    date.set(Date.QUAL_NONE, modifier, calendar,
+             (parts[2], parts[1], parts[0], False))
     return date
 
 
 def date_is(date, text):
     """True if the Gramps Date date is the record date text: [H]yyyy[-mm[-dd]]
     (as make_date reads it), else the text of a text-only date."""
-    if not text or re.fullmatch(r"((abt|bef|aft) )?H?\d{4}(-\d\d){0,2}", text):
+    one = r"H?\d{4}(-\d\d){0,2}"
+    if not text or re.fullmatch(rf"((abt|bef|aft) )?{one}(\.\.{one})?", text):
         return date.is_equal(make_date(text))
     return date.get_modifier() == Date.MOD_TEXTONLY and date.get_text() == text
 
