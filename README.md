@@ -45,6 +45,55 @@ ID|type|date|place|description|file|source|page|url
 I0001|Burial|1950-01-02|Example Cemetery, Springfield|||Example gravestone||
 ```
 
+A `fixes.txt` line has four, and sets the date or place of one event:
+
+```text
+ID|field|value|source
+I0001|burial place|Example Cemetery, Springfield|Example gravestone
+F0007|marriage place|Springfield ?|Example letter
+```
+
+A record of type `Retract` removes what the tree already holds, naming it
+in the description: `Retract|||Name Jane Doe`, `Retract|||Address
+City=Springfield`, or `Retract|||Note <the note's text, or a fragment of
+at least 20 characters that only one of its notes contains>`. A fragment
+that matches several notes is reported rather than guessed at. Anything
+else in the description is an event: `Retract|1999|Springfield|Education`
+takes that event away, and `Retract|1999|Springfield|Education :: <its
+description>` tells apart two events of one kind, date and place that
+differ only in how they were described -- one fact recorded twice, in two
+sets of words. `<kind> ::` with nothing after it names an event described
+by nothing, since a record's fields are stripped of spaces.
+
+`Retract|2000-08-22||Duplicate Marriage` removes one of two or more events
+alike in type, date, place and description, and does nothing once a single
+one is left. It is for a duplicate the tree came with, which no record of
+ours made: commenting a record out cannot stop a plain Retract from taking
+the survivor on the next import, where this one is idempotent and can stay
+in the file with its reason.
+
+The first field may also be the ID of a *place*, which takes only a `Name`
+record: it gives the place another name it is known by, in the description,
+with the record's date as that name's own date. A town that documents spell
+several ways, or that changed hands and name, is then one place with its
+spellings beside it, rather than one place for each spelling:
+
+```text
+P0218|Name|||Kozangrodek||Example naturalization record
+```
+
+`field` is an event kind and either `date` or `place` (the space is
+optional, so `birthdate` works too); a date is either FamilyTree's
+`[m,]dd.mm.yyyy` or a record date as records.txt writes it (`1888`,
+`1912-02-03`, `abt 1888`), so one date grammar serves both files. A date
+neither form fits is reported, and the rest of the import still runs. `ID` names
+a person, or a family for a kind that belongs to a couple. A value ending
+` ?` is doubtful: it is cited at low confidence and the event is tagged
+Unverified. The owner must have exactly one event of that kind.
+
+A place is taken as written, so a place ending ` ?` is reported rather than
+made: a question mark marks a record doubtful only in the description.
+
 ## The export scripts are not here
 
 The two scripts that export the tree from FT2, one to GEDCOM and one to Gramps

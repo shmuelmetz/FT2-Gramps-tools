@@ -1,4 +1,4 @@
-# Developed with AI assistance from Claude Opus 5.5 (Anthropic) -- 23 Oct 2026; Private and Attribute records, gender X and marriage-date refinement added 24 Nov 2026
+# Developed with AI assistance from Claude Opus 5.5 (Anthropic) -- 23 Oct 2026; Private and Attribute records, gender X and marriage-date refinement added 24 Nov 2026; Retract of an Address added 24 Dec 2026; fixes.txt generalized to any event kind, and a family ID no longer read as a person, Retract of a Note (by text or fragment) and of an event by its description, a place's other names, a question-marked place reported rather than made, and one date grammar for both files, 24 Dec 2026; Retract of a Duplicate event, 24 Dec 2026
 """
 findings.py -- reads a findings folder (records.txt and fixes.txt, in the
 formats records/merge-records.rex documents) and applies it to an open Gramps
@@ -56,7 +56,7 @@ from gramps.gen.mime import get_type
 # Logged first by every run, so that the log shows which findings.py ran:
 # a run that does not log it used a module cached from before this line
 # existed (Gramps keeps plugin modules for the whole session).
-VERSION = "2026-12-19a"
+VERSION = "2026-12-24j"
 
 # Record types that name a relative instead of an event, photo, link or SSN
 RELATIVES = ("Father", "Mother", "NamedFor", "Spouse", "Child")
@@ -68,6 +68,18 @@ RELATIVES = ("Father", "Mother", "NamedFor", "Spouse", "Child")
 # removes such events, so that the records apply properly.
 NOT_EVENTS = RELATIVES + ("Name", "HebrewName", "TranslitName", "Note", "NameNote", "Gender", "ChildType", "Retract", "PrimaryName", "Merge", "MediaDesc", "Private", "Attribute", "FamilyType",
               "NameType", "Address", "E-mail", "RetractFamily")
+
+# Event kinds that belong to a couple's family, not to a person: a fix
+# naming one of these looks for it in the one family the person is a
+# partner in. (Gramps has no general test for this, so the list is here.)
+FAMILY_EVENTS = ("Marriage", "Divorce", "Engagement", "Annulment", "Marriage Banns",
+                 "Marriage Contract", "Marriage License", "Marriage Settlement",
+                 "Divorce Filing", "Alternate Marriage")
+
+# The fewest characters a "Retract ... Note" record may give as a fragment
+# of the note instead of its whole text: short enough to spare copying a
+# paragraph, long enough that a fragment is not a few common words.
+NOTE_FRAGMENT = 20
 
 # Gender letters a Gender record may give (X: Other, e.g. nonbinary)
 GENDERS = {"M": Person.MALE, "F": Person.FEMALE, "U": Person.UNKNOWN, "X": Person.OTHER}
@@ -132,6 +144,7 @@ class Findings:
       index_existing  indexes the tree's objects
       remove_misread_records  removes record-type events
       fix_media_paths  writes relative media paths with "/"
+      fix_vital_refs  marks each person's birth and death events
       person          finds a person by ID
       apply_record    applies a record
       add_event       adds an event
@@ -152,7 +165,14 @@ class Findings:
       marriage        whether a family has a Marriage
       add_family_event  adds a family event
       set_primary_name  makes a name the primary name
-      retract_event   removes an event found to be wrong
+      retract_event   removes an event (by type, date, place, description)
+      retract_note    removes a note (by its text or a fragment of it)
+      apply_family_record  applies a record whose ID names a family
+      by_gramps_id    a person, family or place by the ID a line gives
+      apply_place_record  applies a record whose ID names a place
+      add_place_name  gives a place another name it is known by
+      event_kind      the Gramps event type a fix's kind names
+      fix_owner       the person or family that holds a fix's event
       merge_person    merges a duplicate person into another
       fold_events     joins a person's events that agree
       partner         the other partner in a family
@@ -244,6 +264,7 @@ class Findings:
                 self.apply_record(number, fields)
             for number, fields in fixes or []:
                 self.apply_fix(number, fields)
+            self.fix_vital_refs()
             if self.dry_run:
                 self.log("Dry run: nothing written")
         return self.counts
@@ -338,17 +359,68 @@ class Findings:
             self.counts["fixed"] += 1
             self.log(f"Fixed   {media.gramps_id}: media path {path} -> {media.get_path()}")
 
+    def fix_vital_refs(self):
+        """Sets every person's birth and death references, by which Gramps
+        finds the birth and death it shows in lists, charts and reports.
+        They are positions in the person's list of events, so adding a
+        Birth or Death event does not set them, and removing an event can
+        leave them on another one. A reference already on an event of its
+        type is kept, so a choice between two Births stands; else it goes
+        to the first such event in which the person is the primary
+        participant, or is cleared if there is none. Each change is logged
+        and counted as fixed. A dry run does not see events that the
+        import would add or remove."""
+        for person in list(self.db.iter_people()):
+            changed = []         # the kinds of reference that were wrong
+            for kind, index, current, assign in (
+                ("Birth", person.birth_ref_index, person.get_birth_ref(), person.set_birth_ref),
+                ("Death", person.death_ref_index, person.get_death_ref(), person.set_death_ref),
+            ):
+                refs = [ref for ref in person.get_event_ref_list()
+                        if ref.get_role() == EventRoleType.PRIMARY
+                        and self.db.get_event_from_handle(ref.ref).get_type().xml_str() == kind]
+                if any(ref is current for ref in refs) or (index == -1 and not refs):
+                    continue
+                assign(refs[0] if refs else None)
+                changed.append(kind.lower())
+            if changed:
+                self.write("commit_person", person)
+                self.counts["fixed"] += 1
+                self.log(f"Fixed   {person.gramps_id}: {' and '.join(changed)} reference")
+
+    def by_gramps_id(self, getter, prefix, gid, bare=True):
+        """The object getter returns for the ID gid, as written in the
+        findings (I15, F79) or as Gramps formats it (I0015, F0079: an
+        imported tree's IDs are renumbered to the tree's ID format). The
+        letters must be those of prefix, the tree's own ID format for that
+        kind, so that a family's ID is not read as the person of that
+        number; bare False also rejects a number with no letters at all."""
+        obj = getter(gid)
+        if obj is not None:
+            return obj
+        letters = re.escape(re.match(r"[A-Za-z]*", prefix).group(0))
+        pattern = rf"(?:{letters})?0*(\d+)" if bare else rf"{letters}0*(\d+)"
+        match = re.fullmatch(pattern, gid, re.IGNORECASE)
+        return getter(prefix % int(match.group(1))) if match else None
+
     def person(self, gid):
-        """The person with the ID gid, as written in the findings (I15) or
-        as Gramps formats it (I0015: an imported tree's IDs are renumbered
-        to the tree's ID format)."""
-        person = self.db.get_person_from_gramps_id(gid)
-        match = re.fullmatch(r"[A-Za-z]*(\d+)", gid)
-        if person is None and match:
-            person = self.db.get_person_from_gramps_id(
-                self.db.person_prefix % int(match.group(1))
-            )
-        return person
+        """The person with the ID gid (I15 or I0015; see by_gramps_id). A
+        number with no letters is a person's, as the findings' own IDs
+        are."""
+        return self.by_gramps_id(self.db.get_person_from_gramps_id,
+                                 self.db.person_prefix, gid)
+
+    def place_by_id(self, gid):
+        """The place with the ID gid (P15 or P0015; see by_gramps_id).
+        The letters are required: a bare number is a person's."""
+        return self.by_gramps_id(self.db.get_place_from_gramps_id,
+                                 self.db.place_prefix, gid, bare=False)
+
+    def family(self, gid):
+        """The family with the ID gid (F79 or F0079; see by_gramps_id).
+        The letters are required: a bare number is a person's."""
+        return self.by_gramps_id(self.db.get_family_from_gramps_id,
+                                 self.db.family_prefix, gid, bare=False)
 
     # ------------------------------------------------------------------
     # Records
@@ -357,9 +429,17 @@ class Findings:
         """Applies one records.txt line (fields as in merge-records.rex:
         ID, type, date, place, description, file, source, page, url)."""
         gid, rtype, rdate, rplace, rdesc, rfile, rsrc, rpage, rurl = fields
+        # A place is taken as written, so " ?" on the place field would make
+        # a place of that name ("Cleveland, Ohio, USA ?") instead of marking
+        # the record doubtful. The mark belongs on the description.
+        if rplace.endswith(" ?") or rplace == "?":
+            self.problem(f'{where}: the place "{rplace}" ends in a question mark, which would'
+                         " name a place; put the mark on the description instead")
+            return
         # label: the "#word" ending a relative's description, which names
         # the relative for later records' ID field
         label = None
+        family = None            # set instead of person when the ID names a family
         match = re.search(r"\s#(\w+)\s*$", rdesc)
         if match and rtype in RELATIVES:
             label = match.group(1)
@@ -384,11 +464,20 @@ class Findings:
         else:
             person = self.person(gid)
             if person is None:
-                if gid in self.merged_away:
-                    self.skip(where, f"{gid} was merged into another person")
-                else:
-                    self.problem(f"{where}: no person {gid}")
-                return
+                # the ID may name a family: a note about a couple (their
+                # marriage date, say) belongs to the family, not to a partner
+                family = self.family(gid)
+                named_place = None
+                if family is None:
+                    named_place = self.place_by_id(gid)
+                    if named_place is not None:
+                        pass          # applied below, once it has a citation
+                    elif gid in self.merged_away:
+                        self.skip(where, f"{gid} was merged into another person")
+                        return
+                    else:
+                        self.problem(f"{where}: no person, family or place {gid}")
+                        return
         # dubious: a description ending " ?" (before any label), or just
         # "?", marks the record's claim as doubtful: it is cited at Low
         # confidence, and what it adds or names is tagged Unverified. A
@@ -397,6 +486,15 @@ class Findings:
         dubious = rtype != "Retract" and (rdesc == "?" or rdesc.endswith(" ?"))
         if dubious:
             rdesc = rdesc[:-1].rstrip()
+        if person is None and family is None:      # the ID named a place
+            self.apply_place_record(where, named_place, rtype, rdate, rdesc,
+                                    self.citation(rsrc, rpage, rurl,
+                                                  Citation.CONF_LOW if dubious
+                                                  else Citation.CONF_NORMAL))
+            return
+        if person is None:            # the ID named a family
+            self.apply_family_record(where, family, rtype, rdesc)
+            return
         citation = self.citation(rsrc, rpage, rurl,
                                  Citation.CONF_LOW if dubious else Citation.CONF_NORMAL)
         relative = None          # the Father/Mother/Spouse/Child/NamedFor person
@@ -451,6 +549,13 @@ class Findings:
             self.retract_family(where, person, rdesc)
         elif rtype == "Retract" and rdesc.startswith("Name "):
             self.retract_name(where, person, rdesc[len("Name "):])
+        elif rtype == "Retract" and rdesc.startswith("Note "):
+            self.retract_note(where, person, rdesc[len("Note "):])
+        elif rtype == "Retract" and rdesc.startswith("Address "):
+            self.retract_address(where, person, rdesc[len("Address "):], rdate)
+        elif rtype == "Retract" and rdesc.startswith("Duplicate "):
+            self.retract_event(where, person, rdesc[len("Duplicate "):], rdate, rplace,
+                               duplicate=True)
         elif rtype == "Retract":
             self.retract_event(where, person, rdesc, rdate, rplace)
         else:
@@ -464,6 +569,54 @@ class Findings:
                 self.problem(f"{where}: label #{label} already names another person")
             else:
                 self.labels[label] = relative
+
+    def apply_place_record(self, where, place, rtype, rdate, rdesc, citation):
+        """Applies a record whose ID names a place. Only Name is
+        supported, which gives the place another name it is known by --
+        the form a document uses, or the name it had under another
+        sovereignty -- with the record's date as that name's own date.
+        Any other type is a problem, since what it would mean for a place
+        is not defined."""
+        if rtype == "Name":
+            self.add_place_name(where, place, rdesc, rdate, citation)
+        else:
+            self.problem(f"{where}: a place's ID takes only a Name record, not {rtype}")
+
+    def add_place_name(self, where, place, text, rdate, citation):
+        """Adds text to place's alternative names, dated rdate when the
+        record gives one, so that the spelling a document uses is kept
+        without a second place beside the first. Skipped if it is already
+        the place's name or one of its alternatives."""
+        if not text:
+            self.problem(f"{where}: a place's Name record needs the name")
+            return
+        if place.get_name().get_value() == text:
+            self.skip(where, f"{place.gramps_id} is itself named {text}")
+            return
+        if any(name.get_value() == text for name in place.get_alternative_names()):
+            self.skip(where, f"{place.gramps_id} already has the name {text}")
+            return
+        pname = PlaceName()
+        pname.set_value(text)
+        if rdate:
+            pname.set_date_object(make_date(rdate))
+        place.add_alternative_name(pname)
+        self.cite(place, citation)
+        self.write("commit_place", place)
+        self.added(where, f"the name {text} for {place.gramps_id}")
+
+    def apply_family_record(self, where, family, rtype, rdesc):
+        """Applies a record whose ID names a family instead of a person.
+        Only a Note, and a Retract of one, are supported: what the other
+        types would mean for a family is not defined, so any of those is a
+        problem rather than a record applied somewhere unexpected."""
+        if rtype == "Note":
+            self.add_note(where, family, rdesc)
+        elif rtype == "Retract" and rdesc.startswith("Note "):
+            self.retract_note(where, family, rdesc[len("Note "):])
+        else:
+            self.problem(f"{where}: a family's ID takes only a Note record, or a"
+                         f" Retract of one, not {rtype} {rdesc[:20]}".rstrip())
 
     def add_event(self, where, person, rtype, rdate, rplace, rdesc, citation):
         """Adds an event of type rtype (a Gramps event type name; others
@@ -963,14 +1116,9 @@ class Findings:
         rdate. It is marked private, so that exports and reports leave it
         out. If person already has an address with those parts, its date is made
         rdate; skipped if it is that already."""
-        wanted = {}              # part name -> value, as the record gives them
-        for item in rdesc.split(";"):
-            part, sep, value = item.partition("=")
-            if not sep or part.strip() not in ADDRESS_PARTS or not value.strip():
-                self.problem(f"{where}: address part \"{item.strip()}\" is not \"Part=value\""
-                             f" with Part one of {', '.join(ADDRESS_PARTS)}")
-                return
-            wanted[part.strip()] = value.strip()
+        wanted = self.address_parts(where, rdesc)   # part name -> value
+        if wanted is None:
+            return
         for old in person.get_address_list():
             if all(getattr(old, setter.replace("set_", "get_"))() == wanted.get(part, "")
                    for part, setter in ADDRESS_PARTS.items()):
@@ -993,6 +1141,42 @@ class Findings:
         person.add_address(address)
         self.write("commit_person", person)
         self.added(where, f"address for {person.gramps_id}")
+
+    def retract_address(self, where, person, rdesc, rdate):
+        """Removes person's address whose parts read rdesc ("Part=value;
+        Part=value", as add_address takes them): an address found to be
+        wrong, the Retract record saying why. rdate, if given, must be the
+        address's date too, so that a corrected address of the same place
+        stays. Skipped if there is none."""
+        wanted = self.address_parts(where, rdesc)
+        if wanted is None:
+            return
+        for old in person.get_address_list():
+            if any(getattr(old, setter.replace("set_", "get_"))() != wanted.get(part, "")
+                   for part, setter in ADDRESS_PARTS.items()):
+                continue
+            if rdate and not old.get_date_object().is_equal(make_date(rdate)):
+                continue
+            person.set_address_list([a for a in person.get_address_list() if a is not old])
+            self.write("commit_person", person)
+            self.counts["removed"] += 1
+            self.log(f"Removed {where}: an address of {person.gramps_id}")
+            return
+        self.skip(where, f"{person.gramps_id} has no such address")
+
+    def address_parts(self, where, rdesc):
+        """Reads rdesc, "Part=value; Part=value" (parts as in
+        ADDRESS_PARTS), as a dict of part name to value. Returns None, and
+        reports the problem, if a part does not read so."""
+        wanted = {}
+        for item in rdesc.split(";"):
+            part, sep, value = item.partition("=")
+            if not sep or part.strip() not in ADDRESS_PARTS or not value.strip():
+                self.problem(f"{where}: address part \"{item.strip()}\" is not \"Part=value\""
+                             f" with Part one of {', '.join(ADDRESS_PARTS)}")
+                return None
+            wanted[part.strip()] = value.strip()
+        return wanted
 
     def add_email(self, where, person, rdesc, rdate, citation):
         """Gives person the e-mail address rdesc, marked private, with the
@@ -1042,33 +1226,35 @@ class Findings:
             return
         self.skip(where, f"{person.gramps_id} has no family with {spouse.gramps_id}")
 
-    def add_note(self, where, person, text):
-        """Gives person a Person Note with text (the record's
-        description; Gramps notes carry no citations, so the note names its
-        sources itself). Skipped if person already has a note with that
-        text. A Person Note that differs only in its "(sic)" marks gets the
-        new text, instead of a second copy beside it."""
+    def add_note(self, where, owner, text):
+        """Gives owner, a person or a family, a Note with text (the
+        record's description; Gramps notes carry no citations, so the note
+        names its sources itself). Skipped if owner already has a note with
+        that text. A note of the same kind that differs only in its "(sic)"
+        marks gets the new text, instead of a second copy beside it."""
+        person = isinstance(owner, Person)
+        kind = NoteType.PERSON if person else NoteType.FAMILY
         unmarked = None
-        for handle in person.get_note_list():
+        for handle in owner.get_note_list():
             note = self.db.get_note_from_handle(handle)
             if note.get() == text:
-                self.skip(where, f"{person.gramps_id} already has this note")
+                self.skip(where, f"{owner.gramps_id} already has this note")
                 return
-            if note.get_type() == NoteType.PERSON and without_sic(note.get()) == without_sic(text):
+            if note.get_type() == kind and without_sic(note.get()) == without_sic(text):
                 unmarked = note
         if unmarked:
             unmarked.set_styledtext(StyledText(text))
             self.write("commit_note", unmarked)
             self.counts["fixed"] += 1
-            self.log(f"Fixed   {where}: (sic) in note {unmarked.gramps_id} of {person.gramps_id}")
+            self.log(f"Fixed   {where}: (sic) in note {unmarked.gramps_id} of {owner.gramps_id}")
             return
         note = Note()
         note.set_styledtext(StyledText(text))
-        note.set_type(NoteType(NoteType.PERSON))
+        note.set_type(NoteType(kind))
         self.write("add_note", note)
-        person.add_note(note.handle)
-        self.write("commit_person", person)
-        self.added(where, f"note for {person.gramps_id}")
+        owner.add_note(note.handle)
+        self.write("commit_person" if person else "commit_family", owner)
+        self.added(where, f"note for {owner.gramps_id}")
 
     def add_name_note(self, where, person, rdesc):
         """Gives one of person's names a Name Note: rdesc is "name :: note",
@@ -1318,7 +1504,7 @@ class Findings:
         else:
             self.problem(f"{where}: Private needs \"Name ...\" or \"Photo ...\", not {rdesc}")
 
-    def retract_event(self, where, person, kind, rdate, rplace=""):
+    def retract_event(self, where, person, kind, rdate, rplace="", duplicate=False):
         """Removes person's event of type kind on rdate, or such an event
         of a family person is a spouse in (a record found to be wrong: the
         record that made it is commented out in records.txt, and the
@@ -1326,32 +1512,105 @@ class Findings:
         a text-only date as the tree shows it ("25.06.----", left by the
         FamilyTree import). rplace, if given, must be the event's place
         title too: an undated Retract would otherwise also remove a
-        corrected event of the same type. Skipped if there is none."""
+        corrected event of the same type. kind may be "<kind> :: <text>",
+        text the event's own description, which is how to tell apart two
+        events of the same type, date and place that differ only in the
+        words they were described in (one fact recorded twice). "<kind> ::"
+        alone matches an event described by nothing, since a record's
+        fields are stripped. Skipped if there is none.
+
+        duplicate, which the record writes as "Duplicate <kind>", removes
+        one of two or more events alike in type, date, place and
+        description, and does nothing once a single one is left. Use it
+        where the tree holds one fact twice and no record of ours made
+        either, so commenting a record out cannot stop the next import
+        from taking the survivor as well; the Retract record then stays
+        in records.txt with its reason, like every other correction."""
+        kind, sep, rdesc = kind.partition(" ::")
+        kind, rdesc = kind.strip(), rdesc.strip()
         owners = [(person, "commit_person")] + [
             (self.db.get_family_from_handle(h), "commit_family")
             for h in person.get_family_handle_list()
         ]
+        matches, seen = [], set()        # every event the record names
         for owner, commit in owners:
             for ref in owner.get_event_ref_list():
                 event = self.db.get_event_from_handle(ref.ref)
-                if event.get_type().xml_str() == kind and date_is(event.get_date_object(), rdate):
-                    handle = event.get_place_handle()
-                    title = self.db.get_place_from_handle(handle).get_title() if handle else ""
-                    if rplace and title != rplace:
-                        continue
-                    owner.set_event_ref_list(
-                        [r for r in owner.get_event_ref_list() if r.ref != event.handle]
-                    )
-                    self.write(commit, owner)
-                    # others still referring to the event (a shared event stays)
-                    others = [h for _, h in self.db.find_backlink_handles(event.handle)
-                              if h != owner.handle]
-                    if not others:
-                        self.remove("remove_event", event.handle)
-                    self.counts["removed"] += 1
-                    self.log(f"Removed {where}: {owner.gramps_id} {kind} {rdate}")
-                    return
-        self.skip(where, f"{person.gramps_id} has no {kind} {rdate}")
+                if event.get_type().xml_str() != kind or not date_is(event.get_date_object(), rdate):
+                    continue
+                handle = event.get_place_handle()
+                title = self.db.get_place_from_handle(handle).get_title() if handle else ""
+                if rplace and title != rplace:
+                    continue
+                if sep and event.get_description() != rdesc:
+                    continue
+                if event.handle in seen:   # one event shared by two owners
+                    continue
+                seen.add(event.handle)
+                matches.append((owner, commit, event))
+        described = f' described "{rdesc}"' if sep else ""
+        if not matches:
+            self.skip(where, f"{person.gramps_id} has no {kind} {rdate}{described}")
+            return
+        if duplicate and len(matches) < 2:
+            self.skip(where, f"{person.gramps_id} has one {kind} {rdate}{described}"
+                             " left, which is not a duplicate")
+            return
+        owner, commit, event = matches[0]
+        owner.set_event_ref_list(
+            [r for r in owner.get_event_ref_list() if r.ref != event.handle]
+        )
+        self.write(commit, owner)
+        # others still referring to the event (a shared event stays)
+        others = [h for _, h in self.db.find_backlink_handles(event.handle)
+                  if h != owner.handle]
+        if not others:
+            self.remove("remove_event", event.handle)
+        self.counts["removed"] += 1
+        self.log(f"Removed {where}: {owner.gramps_id} {kind} {rdate}"
+                 + (" (one of %d alike)" % len(matches) if duplicate else ""))
+
+    def retract_note(self, where, owner, text):
+        """Removes the note of owner, a person or a family, that text
+        names: a note found to be on the wrong one of them, or wrong in
+        itself, the Retract record saying why. text is the note's whole
+        text, or, so that a long note need not be copied into the record, a
+        fragment of at least NOTE_FRAGMENT characters that only one of
+        owner's notes contains. A fragment that several notes contain is a
+        problem, not a guess, since the record would otherwise delete a
+        note nobody meant. The note object is deleted unless something else
+        still refers to it (a shared note stays). Skipped if there is
+        none."""
+        exact, part = [], []        # handles matched whole, and by fragment
+        for handle in owner.get_note_list():
+            note = self.db.get_note_from_handle(handle).get()
+            if note == text:
+                exact.append(handle)
+            elif len(text) >= NOTE_FRAGMENT and text in note:
+                part.append(handle)
+        found = exact or part
+        if not found:
+            if 0 < len(text) < NOTE_FRAGMENT:
+                self.skip(where, f"{owner.gramps_id} has no note of exactly that text"
+                                 f" (a fragment must be {NOTE_FRAGMENT} characters or more)")
+            else:
+                self.skip(where, f"{owner.gramps_id} has no such note")
+            return
+        if len(found) > 1:
+            self.problem(f"{where}: {len(found)} notes of {owner.gramps_id}"
+                         f" {'read' if exact else 'contain'} that text, so which to remove"
+                         f" is not known")
+            return
+        handle = found[0]
+        person = isinstance(owner, Person)
+        owner.set_note_list([h for h in owner.get_note_list() if h != handle])
+        self.write("commit_person" if person else "commit_family", owner)
+        others = [h for _, h in self.db.find_backlink_handles(handle)
+                  if h != owner.handle]
+        if not others:
+            self.remove("remove_note", handle)
+        self.counts["removed"] += 1
+        self.log(f"Removed {where}: a note of {owner.gramps_id}")
 
     def retract_name(self, where, person, text):
         """Removes person's alternate names whose given names and surname
@@ -1490,56 +1749,135 @@ class Findings:
     # ------------------------------------------------------------------
     # Fixes
 
-    def apply_fix(self, where, fields):
-        """Applies one fixes.txt line (ID, field, value, source): sets the
-        date or place of the person's Birth or Death event, or of the
-        Marriage event of the one family the person is a partner in, made
-        if there is none, unless it already has that value; cites the
-        source."""
-        gid, field, value, source = fields
+    def event_kind(self, where, name):
+        """The Gramps event type name that name means ("marriage" ->
+        "Marriage"), or None, reported as a problem, if Gramps has no such
+        type: a mistyped kind would otherwise make an event of a custom
+        type that no report or chart knows."""
+        for candidate in (name, name.title()):
+            etype = EventType()
+            etype.set_from_xml_str(candidate)
+            if not etype.is_custom():
+                return etype.xml_str()
+        self.problem(f'{where}: "{name}" is not a Gramps event type')
+        return None
+
+    def fix_owner(self, where, gid, kind):
+        """The person or family that holds a fix's event: the family gid
+        names, for a kind in FAMILY_EVENTS; else the person gid names, or
+        (for such a kind) the one family that person is a partner in.
+        None, reported as a problem, if there is no such person or family,
+        if a family is named for a kind that belongs to a person, or if
+        the person is a partner in no family or in several (which was meant
+        is then not known: name the family)."""
+        family = self.family(gid)
+        if family is not None:
+            if kind not in FAMILY_EVENTS:
+                self.problem(f"{where}: {kind} belongs to a person, not to family {gid}")
+                return None
+            return family
         person = self.person(gid)
         if person is None:
-            self.problem(f"{where}: no person {gid}")
+            self.problem(f"{where}: no person, family or place {gid}")
+            return None
+        if kind not in FAMILY_EVENTS:
+            return person
+        families = person.get_family_handle_list()
+        if len(families) != 1:
+            self.problem(f"{where}: {person.gramps_id} is a partner in"
+                         f" {len(families)} families, not one, so name the family itself")
+            return None
+        return self.db.get_family_from_handle(families[0])
+
+    def fix_value_date(self, where, value):
+        """The Gramps Date a fixes.txt date value gives: FamilyTree's dotted
+        [m,]dd.mm.yyyy, as merge-records.rex writes it, or a record date as
+        records.txt writes it ("abt 1888", "1912-02-03"), so that one date
+        grammar need not be learnt for each file. A date neither parser can
+        read is a problem, not an exception that ends the import."""
+        try:
+            if re.fullmatch(r"(\d+,)?\d{1,2}\.\d{1,2}\.\d{1,4}", value):
+                return fix_date(value)
+            return make_date(value)
+        except (ValueError, IndexError):
+            self.problem(f'{where}: the date "{value}" is neither dd.mm.yyyy nor a record'
+                         " date such as 1888, 1912-02-03 or abt 1888")
+            return None
+
+    def apply_fix(self, where, fields):
+        """Applies one fixes.txt line (ID, field, value, source): sets the
+        date or place of the person's event of one kind, made if there is
+        none, unless it already has that value; cites the source. field is
+        "<kind> date" or "<kind> place", the kind any Gramps event type
+        ("birth date", "marriage place", "graduation place"); a value
+        ending " ?" is doubtful, as in records.txt. The space in field is
+        optional, so the one-word fields that merge-records.rex documents
+        ("birthdate", "marriageplace") read as before.
+
+        ID names the event's owner: a family ("F0043") for a kind in
+        FAMILY_EVENTS, else a person. A person's ID with such a kind means
+        the one family the person is a partner in, as before, which is a
+        problem for anyone married twice: name the family instead. The
+        owner must have exactly one event of that kind, since which one is
+        meant is otherwise not known."""
+        gid, field, value, source = fields
+        # dubious: a value ending " ?" marks the fix's claim as doubtful,
+        # as in records.txt: it is cited at Low confidence and the event is
+        # tagged Unverified
+        dubious = value.endswith(" ?") or value == "?"
+        if dubious:
+            value = value[:-1].rstrip()
+        if not value:
+            self.problem(f"{where}: {field} has no value")
             return
         field = field.lower()
-        if field.startswith("marriage"):
-            kind = "Marriage"
-            families = person.get_family_handle_list()
-            if len(families) != 1:
-                self.problem(f"{where}: {person.gramps_id} is a partner in "
-                             f"{len(families)} families, not one")
-                return
-            owner = self.db.get_family_from_handle(families[0])   # holds the event
-        else:
-            kind = "Death" if field.startswith("death") else "Birth"   # event type
-            owner = person
-        citation = self.citation(source, "", "")
-        event = None             # the owner's existing event of that kind
+        kind, what = "", ""
+        for suffix in ("date", "place"):
+            if field.endswith(suffix) and len(field) > len(suffix):
+                kind, what = field[: -len(suffix)].strip(), suffix
+                break
+        if not kind:
+            self.problem(f'{where}: field "{field}" is not "<event kind> date"'
+                         f' or "<event kind> place"')
+            return
+        kind = self.event_kind(where, kind)        # the Gramps event type name
+        if kind is None:
+            return
+        owner = self.fix_owner(where, gid, kind)  # the person or family that holds it
+        if owner is None:
+            return
+        person = owner if isinstance(owner, Person) else None
+        citation = self.citation(source, "", "",
+                                 Citation.CONF_LOW if dubious else Citation.CONF_NORMAL)
+        events = []              # the owner's existing events of that kind
         for ref in owner.get_event_ref_list():
             candidate = self.db.get_event_from_handle(ref.ref)
             if candidate.get_type().xml_str() == kind:
-                event = candidate
-                break
-        if field.endswith("date"):
-            date = fix_date(value)
-            if event is not None and event.get_date_object().is_equal(date):
-                self.skip(where, f"{person.gramps_id} {kind} date already {value}")
+                events.append(candidate)
+        if len(events) > 1:
+            self.problem(f"{where}: {owner.gramps_id} has {len(events)} {kind} events,"
+                         f" not one, so which to fix is not known")
+            return
+        event = events[0] if events else None
+        if what == "date":
+            date = self.fix_value_date(where, value)
+            if date is None:
                 return
-        elif field.endswith("place"):
-            handle = self.place(value)
-            if event is not None and event.get_place_handle() == handle:
-                self.skip(where, f"{person.gramps_id} {kind} place already {value}")
+            if event is not None and event.get_date_object().is_equal(date):
+                self.skip(where, f"{owner.gramps_id} {kind} date already {value}")
                 return
         else:
-            self.problem(f"{where}: unknown field {field}")
-            return
+            handle = self.place(value)
+            if event is not None and event.get_place_handle() == handle:
+                self.skip(where, f"{owner.gramps_id} {kind} place already {value}")
+                return
         new = event is None      # True: the event is made here
         if new:
             event = Event()
             etype = EventType()
             etype.set_from_xml_str(kind)
             event.set_type(etype)
-        if field.endswith("date"):
+        if what == "date":
             event.set_date_object(date)
         else:
             event.set_place_handle(handle)
@@ -1558,8 +1896,10 @@ class Findings:
                 self.write("commit_family", owner)
         else:
             self.write("commit_event", event)
+        if dubious:
+            self.mark_unverified(where, event)
         self.counts["fixed"] += 1
-        self.log(f"Fixed   {where}: {person.gramps_id} {field} = {value}")
+        self.log(f"Fixed   {where}: {owner.gramps_id} {field} = {value}")
 
     # ------------------------------------------------------------------
     # Shared objects: found when they exist, made when they do not
@@ -1675,6 +2015,24 @@ class Findings:
         self.log("PROBLEM " + text)
 
 
+# Prefixes of an inexact record date ("bef 1997"), and Gramps's modifiers.
+DATE_MODIFIERS = {
+    "abt": Date.MOD_ABOUT,
+    "bef": Date.MOD_BEFORE,
+    "aft": Date.MOD_AFTER,
+}
+
+
+def split_modifier(text):
+    """The Gramps modifier and the plain date of a record date: "bef 1997"
+    gives MOD_BEFORE and "1997"; a date without a prefix gives MOD_NONE and
+    itself."""
+    prefix, _, plain = text.partition(" ")
+    if plain and prefix in DATE_MODIFIERS:
+        return DATE_MODIFIERS[prefix], plain
+    return Date.MOD_NONE, text
+
+
 def date_parts(text):
     """The calendar and [year, month, day] of a record date: yyyy, yyyy-mm
     or yyyy-mm-dd, Gregorian; with an H prefix (H5761-01-05) Hebrew, in
@@ -1687,12 +2045,13 @@ def date_parts(text):
 
 
 def make_date(text):
-    """A Gramps Date from a record date (see date_parts; '' gives an empty
-    date)."""
+    """A Gramps Date from a record date (see date_parts), which may begin
+    with abt, bef or aft ("bef 1997"); '' gives an empty date."""
     date = Date()
     if text:
-        calendar, parts = date_parts(text)
-        date.set(Date.QUAL_NONE, Date.MOD_NONE, calendar,
+        modifier, plain = split_modifier(text)
+        calendar, parts = date_parts(plain)
+        date.set(Date.QUAL_NONE, modifier, calendar,
                  (parts[2], parts[1], parts[0], False))
     return date
 
@@ -1700,7 +2059,7 @@ def make_date(text):
 def date_is(date, text):
     """True if the Gramps Date date is the record date text: [H]yyyy[-mm[-dd]]
     (as make_date reads it), else the text of a text-only date."""
-    if not text or re.fullmatch(r"H?\d{4}(-\d\d){0,2}", text):
+    if not text or re.fullmatch(r"((abt|bef|aft) )?H?\d{4}(-\d\d){0,2}", text):
         return date.is_equal(make_date(text))
     return date.get_modifier() == Date.MOD_TEXTONLY and date.get_text() == text
 
@@ -1738,7 +2097,8 @@ def date_fits(date, text):
     fits a more precise event (February 1901), never the other way round."""
     if not text:
         return date.is_empty()
-    if date.is_empty() or date.get_modifier() != Date.MOD_NONE:
+    if (date.is_empty() or date.get_modifier() != Date.MOD_NONE
+            or split_modifier(text)[0] != Date.MOD_NONE):
         return date.is_equal(make_date(text))
     calendar, parts = date_parts(text)
     return (date.get_calendar() == calendar
@@ -1752,6 +2112,8 @@ def date_refines(date, text):
     Date date and agrees with every part date gives: "1902-03-04" refines
     March 1902 and 1902, never 4 May 1902 or "about 1902"."""
     if not text or date.is_empty() or date.get_modifier() != Date.MOD_NONE:
+        return False
+    if split_modifier(text)[0] != Date.MOD_NONE:
         return False
     calendar, parts = date_parts(text)
     given = [date.get_year(), date.get_month(), date.get_day()]
