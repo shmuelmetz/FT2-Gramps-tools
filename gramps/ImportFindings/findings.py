@@ -2324,13 +2324,17 @@ def full_name(person):
 
 
 def date_fits(date, text):
-    """True if the record date text (yyyy, yyyy-mm, yyyy-mm-dd or empty)
+    """True if the record date text (yyyy, yyyy-mm, yyyy-mm-dd, a range
+    or empty)
     fits the Gramps Date date: both empty, or the same year and every
     month and day the record gives -- a less precise record ("1901")
     fits a more precise event (February 1901), never the other way round."""
     if not text:
         return date.is_empty()
-    if (date.is_empty() or date.get_modifier() != Date.MOD_NONE
+    # A range has no single year, month and day to compare part by part,
+    # so it fits only an event whose date is the same range.
+    if (date.is_empty() or ".." in text
+            or date.get_modifier() != Date.MOD_NONE
             or split_modifier(text)[0] != Date.MOD_NONE):
         return date.is_equal(make_date(text))
     calendar, parts = date_parts(text)
@@ -2346,7 +2350,8 @@ def date_refines(date, text):
     March 1902 and 1902, never 4 May 1902 or "about 1902"."""
     if not text or date.is_empty() or date.get_modifier() != Date.MOD_NONE:
         return False
-    if split_modifier(text)[0] != Date.MOD_NONE:
+    # A range refines nothing: it is less precise than any plain date.
+    if ".." in text or split_modifier(text)[0] != Date.MOD_NONE:
         return False
     calendar, parts = date_parts(text)
     given = [date.get_year(), date.get_month(), date.get_day()]
