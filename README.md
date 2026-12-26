@@ -15,7 +15,7 @@ There is no family data here. The examples and test data are invented.
 | [gedcom](gedcom) | `fix-romn-for-gramps.py` repairs a GEDCOM file so that Gramps keeps romanized names (`ROMN`) and patronymics, which it otherwise drops |
 | [records](records) | `merge-records.rex` merges documented records (`records.txt`, `fixes.txt`) into an uncompressed Gramps XML file |
 | [gramps](gramps/ImportFindings) | Gramps 6.0 add-ons: Import Findings, Make SSNs Private and Family Package |
-| [yahrzeit](yahrzeit) | `yahrzeit-ics.rex` writes an iCalendar file of yahrzeits, candle-lighting reminders and Jewish holidays |
+| [yahrzeit](yahrzeit) | `yahrzeit-ics.rex` writes an iCalendar file of yahrzeits, candle-lighting reminders and Jewish holidays; `hebrew-date.rex` converts a date between the calendars either way, and `hebrewdate.cls` holds the arithmetic both use. Gramps numbers the Hebrew months from Tishri with both Adars before Nisan, so its month 6 is Adar I, not Sivan: `hebrew-date.rex` reads and reports both numberings |
 | [inf2html-compat](inf2html-compat) | Two header files that let [INF2HTML](https://github.com/OS2World/UTIL-CONV-Inf2HTML) be built with MinGW, to read FT2's OS/2 help file on Windows |
 
 The comment at the top of each program gives its usage and file formats.

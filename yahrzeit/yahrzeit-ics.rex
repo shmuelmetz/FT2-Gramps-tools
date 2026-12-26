@@ -386,30 +386,12 @@ exit main(gedcom, people, outFile, first, last, withHolidays, lat, lon, candlesO
     h['NAME'] = name
     if count > 1 then h['NAME'] = name '(day' k + 1')'
     h['HEBREW'] = hebrew
-    h['HDATE'] = hebrewLabel(start + k, hy)
+    h['HDATE'] = hebrewLabel(start + k)
     h['SUNDOWN'] = sundown
     h['ALARM'] = (k = 0) & (alarm = 1 | sundown = 0)
     list~append(h)
   end
   return
-
-/* hebrewLabel -- "day Month year" for fixed day rd, which lies in Hebrew
- * year hy (a holiday day). Adar is "Adar I" in a leap year. */
-::routine hebrewLabel
-  use strict arg rd, hy
-  names = .Array~of('Nisan', 'Iyar', 'Sivan', 'Tammuz', 'Av', 'Elul', -
-    'Tishri', 'Cheshvan', 'Kislev', 'Tevet', 'Shevat', 'Adar', 'Adar II')
-  order = .Array~of(7, 8, 9, 10, 11, 12, 13, 1, 2, 3, 4, 5, 6)
-  do m over order
-    if m = 13 & \hebrewLeap(hy) then iterate
-    first = fixedFromHebrew(hy, m, 1)
-    if rd >= first & rd < first + lastDayOfMonth(m, hy) then do
-      name = names[m]
-      if m = 12 & hebrewLeap(hy) then name = 'Adar I'
-      return rd - first + 1 name hy
-    end
-  end
-  return ''
 
 /* postponeSat -- day d of month m, or d + 1 when that falls on Shabbat. */
 ::routine postponeSat
@@ -460,72 +442,6 @@ exit main(gedcom, people, outFile, first, last, withHolidays, lat, lon, candlesO
   dt = .DateTime~fromBaseDate(rd - 1)~addMinutes(m)
   return dt~standardDate'T'dt~hours~right(2, 0)dt~minutes~right(2, 0)'00Z'
 
-/* dayOfWeek -- 0 Sunday ... 6 Saturday (fixed day 1 is a Monday). */
-::routine dayOfWeek
-  use strict arg rd
-  return rd // 7
-
-/* Hebrew calendar (Reingold and Dershowitz). Months: 1 Nisan ... 6 Elul,
- * 7 Tishri ... 12 Adar (Adar I in a leap year), 13 Adar II. */
-::routine hebrewLeap
-  use strict arg y
-  return (7 * y + 1) // 19 < 7
-
-::routine elapsedDays
-  use strict arg y
-  months = (235 * y - 234) % 19
-  parts = 12084 + 13753 * months
-  days = 29 * months + parts % 25920
-  if (3 * (days + 1)) // 7 < 3 then days += 1
-  return days
-
-::routine newYear
-  use strict arg y
-  ny0 = elapsedDays(y - 1)
-  ny1 = elapsedDays(y)
-  ny2 = elapsedDays(y + 1)
-  correction = 0
-  if ny2 - ny1 = 356 then correction = 2
-  else if ny1 - ny0 = 382 then correction = 1
-  return -1373427 + ny1 + correction
-
-::routine lastDayOfMonth
-  use strict arg m, y
-  yearDays = newYear(y + 1) - newYear(y)
-  if wordpos(m, '2 4 6 10 13') > 0 then return 29
-  if m = 12 & \hebrewLeap(y) then return 29
-  if m = 8 & wordpos(yearDays, '355 385') = 0 then return 29
-  if m = 9 & wordpos(yearDays, '353 383') > 0 then return 29
-  return 30
-
-::routine fixedFromHebrew
-  use strict arg y, m, d
-  lastMonth = 12
-  if hebrewLeap(y) then lastMonth = 13
-  rd = newYear(y) + d - 1
-  if m < 7 then do
-    do k = 7 to lastMonth
-      rd += lastDayOfMonth(k, y)
-    end
-    do k = 1 to m - 1
-      rd += lastDayOfMonth(k, y)
-    end
-  end
-  else do k = 7 to m - 1
-    rd += lastDayOfMonth(k, y)
-  end
-  return rd
-
-/* Fixed days and Gregorian dates: ooRexx's base date counts days from
- * 1 January 1 CE starting at 0, so it is the fixed day minus one. */
-::routine rdFromIso
-  use strict arg iso
-  return .DateTime~fromStandardDate(iso~changeStr('-', ''))~baseDate + 1
-
-::routine isoFromRd
-  use strict arg rd
-  return .DateTime~fromBaseDate(rd - 1)~isoDate~left(10)
-
 ::routine compact
   use strict arg rd
   return .DateTime~fromBaseDate(rd - 1)~standardDate
@@ -571,4 +487,8 @@ exit main(gedcom, people, outFile, first, last, withHolidays, lat, lon, candlesO
   out~append(line)
   return out~string
 
+/* The Hebrew calendar arithmetic lives in hebrewdate.cls, so that this
+ * script and anything else needing a date converted share one
+ * implementation instead of each keeping a copy. */
+::requires 'hebrewdate.cls'
 ::requires 'rxmath' LIBRARY
