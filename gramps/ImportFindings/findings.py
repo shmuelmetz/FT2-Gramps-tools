@@ -1604,12 +1604,29 @@ class Findings:
         """Makes rdesc ("Given /Surname/") person's primary name. The name
         is taken from the person's alternate names when it is one of them,
         else made; the old primary name is kept, as an alternate name of
-        type Also Known As. Skipped if it is already the primary name."""
+        type Also Known As. Skipped if it is already the primary name.
+
+        A name the tree keeps private is not made primary, and neither is
+        a new name that reads as one of them: a primary name cannot be
+        private (make_private refuses one, since Gramps would then show
+        the person as nameless), so promoting it would publish in every
+        report and export what was marked private, and a later record
+        must not undo that quietly. That is a problem, not a skip, so the
+        record is seen rather than passed over; make the name public by
+        hand first if it really is to be the primary one."""
         name, _, _ = parse_spec(rdesc)
         given, surname = split_name(name)
         old = person.get_primary_name()
         if (old.get_first_name(), old.get_surname()) == (given, surname):
             self.skip(where, f"{person.gramps_id} already named {display_name(name)}")
+            return
+        wanted = display_name(name)
+        if any(n.get_privacy()
+               and same_text(f"{n.get_first_name()} {n.get_surname()}".strip(), wanted)
+               for n in person.get_alternate_names()):
+            self.problem(f"{where}: the name {wanted} of {person.gramps_id} is private,"
+                         " so it is not made the primary name, which no report or export"
+                         " leaves out; make the name public by hand first if that is meant")
             return
         alternates = person.get_alternate_names()
         new = next(
