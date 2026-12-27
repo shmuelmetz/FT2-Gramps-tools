@@ -1,4 +1,4 @@
-/* Developed with AI assistance from Claude Opus 5.5 (Anthropic) -- 22 Oct 2026 */
+/* Developed with LLM assistance from Claude Opus 5.5 (Anthropic) -- 22 Oct 2026 */
 /* merge-records.rex
  * Merges documented records (records.txt) into a Gramps XML file
  * written by EXGRAMPS.FTX, outside FamilyTree, and writes the merged

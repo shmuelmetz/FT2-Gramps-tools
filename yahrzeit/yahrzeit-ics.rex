@@ -67,7 +67,7 @@
  * Requires ooRexx (object syntax, .DateTime) and its rxmath library for
  * the sunset arithmetic; not for classic REXX.
  *
- * Written with AI assistance from Claude Opus 5.5 (Anthropic),
+ * Written with LLM assistance from Claude Opus 5.5 (Anthropic),
  * 25 Nov 2026; holidays and candle reminders added 2 Dec 2026.
  */
 parse arg gedcom people outFile first last opts

@@ -1,4 +1,4 @@
-# Developed with AI assistance from Claude Opus 5.5 (Anthropic) -- 23 Oct 2026
+# Developed with LLM assistance from Claude Opus 5.5 (Anthropic) -- 23 Oct 2026
 """
 Import Findings gramplet: a folder entry, Check (a dry run), Import and
 Copy buttons, and the log of what was, or would be, added, skipped and fixed.

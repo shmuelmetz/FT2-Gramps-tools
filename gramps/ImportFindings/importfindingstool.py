@@ -1,4 +1,4 @@
-# Developed with AI assistance from Claude Opus 5.5 (Anthropic) -- 23 Oct 2026
+# Developed with LLM assistance from Claude Opus 5.5 (Anthropic) -- 23 Oct 2026
 """
 Import Findings tool, for the command line:
 

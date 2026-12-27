@@ -1,4 +1,4 @@
-# Developed with AI assistance from Claude Opus 5.5 (Anthropic) -- 23 Nov 2026; one media folder and sender names 24 Nov 2026
+# Developed with LLM assistance from Claude Opus 5.5 (Anthropic) -- 23 Nov 2026; one media folder and sender names 24 Nov 2026
 """
 Family Package tool: builds a package of the tree, or of one branch of
 it, for a relative who asks for it. From Gramps' Tools menu (Family Tree

@@ -1,4 +1,4 @@
-# Developed with AI assistance from Claude Opus 5.5 (Anthropic) -- 23 Oct 2026
+# Developed with LLM assistance from Claude Opus 5.5 (Anthropic) -- 23 Oct 2026
 """Registration of the Import Findings gramplet and tool, and the Make SSNs
 Private tool."""
 
